@@ -1,0 +1,3 @@
+# The ares oracle compares its golden text byte for byte. A Windows checkout
+# with core.autocrlf would insert CR bytes and fail all 70 cases.
+/crates/emu198x-nintendo-s-ppu/tests/oracle/golden/*.txt text eol=lf
