@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-11-30
+
+### Changed
+
+- Released from its own repository, [emu198x/nintendo-s-ppu](https://github.com/emu198x/nintendo-s-ppu), with its history. Adds tests for VRAM increments after the low byte and for Mode 7 on a sub-screen-only layer; no change in behaviour.
+
 ## [0.1.2] - 2026-11-30
 
 ### Changed
