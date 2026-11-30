@@ -212,6 +212,53 @@ fn ports_reach_memory_in_force_blank() {
 }
 
 #[test]
+fn incrementing_after_the_low_byte_leaves_high_byte_accesses_in_place() {
+    let mut ppu = SPpu::new(Region::Ntsc);
+    // VMAIN bit 7 clear: the word address moves after $2118 and $2139.
+    ppu.write(0x15, 0x00);
+    ppu.write(0x16, 0x00);
+    ppu.write(0x17, 0x20);
+    ppu.write(0x19, 0x12);
+    ppu.write(0x18, 0x34);
+    assert_eq!(ppu.vram(0x2000), 0x1234, "the high write did not move on");
+    ppu.write(0x19, 0x56);
+    assert_eq!(ppu.vram(0x2001) >> 8, 0x56, "the low write did");
+    ppu.write(0x16, 0x00);
+    ppu.write(0x17, 0x20);
+    ppu.read(0x3a, 0);
+    ppu.read(0x3a, 0);
+    ppu.write(0x18, 0x9a);
+    assert_eq!(ppu.vram(0x2000) & 0xff, 0x9a, "high reads did not move on");
+    ppu.write(0x16, 0x00);
+    ppu.write(0x17, 0x20);
+    ppu.read(0x39, 0);
+    ppu.write(0x19, 0xbc);
+    assert_eq!(ppu.vram(0x2001) >> 8, 0xbc, "a low read did move on");
+}
+
+#[test]
+fn a_mode_7_pixel_reaches_only_the_screens_its_layer_is_on() {
+    let mut ppu = SPpu::new(Region::Ntsc);
+    // Every map entry is tile 0, and every tile pixel uses palette 1.
+    for address in 0..0x4000 {
+        ppu.poke_vram(address, 0x0100);
+    }
+    ppu.write(0x05, 0x07);
+    // Identity matrix: A and D are 1.0.
+    for register in [0x1b, 0x1e] {
+        ppu.write(register, 0x00);
+        ppu.write(register, 0x01);
+    }
+    // BG1 on the sub-screen only.
+    ppu.write(0x2c, 0x00);
+    ppu.write(0x2d, 0x01);
+    run_to(&mut ppu, 1, 0);
+    ppu.bg_run(0, false);
+    assert_eq!(ppu.bg[0].output.below.palette, 1);
+    assert_eq!(ppu.bg[0].output.above.palette, 0, "not on the main screen");
+}
+
+#[test]
 fn a_snapshot_resumes_identically() {
     let mut ppu = SPpu::new(Region::Ntsc);
     ppu.poke_cgram(0, 0x1234);
