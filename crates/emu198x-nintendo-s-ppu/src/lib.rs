@@ -69,8 +69,8 @@
 //! bsnes disagree, bsnes was taken as the fact: in Mode 4, a vertical
 //! offset-per-tile entry adds the BG3 word, as bsnes does, where ares adds
 //! the unfetched vertical word (always zero). The register map and timing
-//! were checked against reference material that is not distributed with this
-//! repository.
+//! were checked against the SNESdev wiki pages "PPU registers" and "Background
+//! modes" (<https://snes.nesdev.org/wiki/PPU_registers>).
 
 use serde::{Deserialize, Serialize};
 use serde_big_array::BigArray;
