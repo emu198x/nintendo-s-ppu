@@ -4,8 +4,8 @@
 //! # Clocking
 //!
 //! The host calls [`SPpu::tick`] once per dot, which is four master clocks.
-//! Inside, the chip runs in two-clock steps, the unit its own counters move
-//! in. Each step does the work the hardware does at that point in the line:
+//! Inside, a dot has two halves of two clocks, the unit the chip's own
+//! counters move in. Each half does the work the hardware does at that point in the line:
 //!
 //! - every 8 clocks from H=0 to H=1016, one sprite is checked against the
 //!   next line (sprite evaluation);
@@ -134,10 +134,11 @@ impl Counter {
         }
     }
 
-    /// Two master clocks. `interlace` is the PPU's frame interlace setting,
+    /// One dot: four master clocks. Every line is a whole number of them.
+    /// `interlace` is the PPU's frame interlace setting,
     /// which the counter samples at V=128 to size the frame.
     fn tick(&mut self, region: Region, interlace: bool) {
-        self.hcounter += 2;
+        self.hcounter += DOT_CLOCKS;
         if self.hcounter >= self.hperiod {
             self.last_hperiod = self.hperiod;
             self.hcounter -= self.hperiod;
@@ -283,14 +284,35 @@ pub struct SPpu {
     frame_ready: bool,
 }
 
-/// ARGB components for each brightness and 5-bit level.
-fn level(brightness: u32, component: u32) -> u32 {
-    let scale = if brightness == 0 {
-        0.25 / 16.0
-    } else {
-        (1.0 + f64::from(brightness)) / 16.0
-    };
-    (scale * f64::from(component) * 255.0 / 31.0).round() as u32
+/// The ARGB component for each brightness and 5-bit level: the level scaled
+/// by (1 + brightness) / 16, or by a quarter of brightness 1's scale at 0,
+/// and rounded to 8 bits.
+static LEVELS: [[u8; 32]; 16] = {
+    let mut levels = [[0; 32]; 16];
+    let mut brightness = 0;
+    while brightness < 16 {
+        let quarters = if brightness == 0 {
+            1
+        } else {
+            4 * (1 + brightness as u32)
+        };
+        let mut component = 0;
+        while component < 32 {
+            let whole = 4 * 16 * 31;
+            let scaled = quarters * component as u32 * 255;
+            levels[brightness][component] = ((2 * scaled + whole) / (2 * whole)) as u8;
+            component += 1;
+        }
+        brightness += 1;
+    }
+    levels
+};
+
+/// A raw pixel converted to ARGB8888.
+fn argb(value: u32) -> u32 {
+    let levels = &LEVELS[(value >> 15 & 15) as usize];
+    let component = |shift: u32| u32::from(levels[(value >> shift & 31) as usize]);
+    0xFF00_0000 | component(0) << 16 | component(5) << 8 | component(10)
 }
 
 impl SPpu {
@@ -339,24 +361,19 @@ impl SPpu {
 
     /// Advance one dot: four master clocks.
     pub fn tick(&mut self) {
-        self.half_step();
-        self.half_step();
-    }
-
-    fn half_step(&mut self) {
         let h = self.counter.hcounter;
-        let v = self.counter.vcounter;
+        debug_assert!(h.is_multiple_of(DOT_CLOCKS), "every line is whole dots");
         if h == 0 {
             self.line_start();
         }
-        if v <= 240 {
-            if h <= 1078 {
-                self.cycle(h);
+        if self.counter.vcounter <= 240 {
+            if h < 1080 {
+                self.dot(h);
             } else {
                 if h == 1080 {
                     self.obj_fetch_begin();
                 }
-                self.obj_fetch_step();
+                self.obj_fetch_dot();
             }
         }
         self.counter.tick(self.region, self.state.interlace);
@@ -387,36 +404,26 @@ impl SPpu {
         }
     }
 
-    /// The work done at master clock `h` of a rendered line (V=0–240).
-    fn cycle(&mut self, h: u32) {
+    /// The work done in the dot at master clock `h` of a rendered line
+    /// (V=0–240). Its second half, two clocks later, draws the pixel.
+    fn dot(&mut self, h: u32) {
         if h <= 1016 && h.is_multiple_of(8) {
             self.obj_evaluate((h >> 3) as u8);
         }
-        if h <= 1054 && h.is_multiple_of(4) {
+        if h <= 1054 {
             self.bg_fetch_slot((h >> 2) & 7);
         }
-        if h == 56 {
-            for id in 0..4 {
-                self.bg_begin(id);
-            }
-        }
-        if (56..=1078).contains(&h) {
-            match (h - 56) % 4 {
-                0 => {
-                    for id in 0..4 {
-                        self.bg_run(id, true);
-                    }
+        if h >= 56 {
+            if h == 56 {
+                for id in 0..4 {
+                    self.bg_begin(id);
                 }
-                2 => {
-                    for id in 0..4 {
-                        self.bg_run(id, false);
-                    }
-                    self.obj_run();
-                    self.window_run();
-                    self.dac_run();
-                }
-                _ => {}
             }
+            self.bg_run_sub_half();
+            self.bg_run_main_half();
+            self.obj_run();
+            self.window_run();
+            self.dac_run();
         }
     }
 
@@ -638,15 +645,16 @@ impl SPpu {
         self.vram[(address & self.vram_mask) as usize]
     }
 
-    /// The pixel written by the DAC, raw and converted.
-    fn put_pixel(&mut self, index: usize, value: u32) {
-        let brightness = (value >> 15) & 15;
-        let colour = value & 0x7fff;
-        let r = level(brightness, colour & 31);
-        let g = level(brightness, (colour >> 5) & 31);
-        let b = level(brightness, (colour >> 10) & 31);
-        self.raw[index] = value;
-        self.argb[index] = 0xFF00_0000 | r << 16 | g << 8 | b;
+    /// The two pixels of a dot, written by the DAC raw and converted.
+    fn put_pixels(&mut self, index: usize, first: u32, second: u32) {
+        let converted = argb(first);
+        self.raw[index..index + 2].copy_from_slice(&[first, second]);
+        let second = if first == second {
+            converted
+        } else {
+            argb(second)
+        };
+        self.argb[index..index + 2].copy_from_slice(&[converted, second]);
     }
 }
 

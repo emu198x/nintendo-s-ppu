@@ -311,21 +311,43 @@ impl SPpu {
             spread(data as u8, 49, 0x5555) | spread((data >> 8) as u8, 48, 0xaaaa);
     }
 
-    /// One pixel of background `id`: the sub-screen half (`below`), which
-    /// clears the outputs and in hi-res draws the even pixel, or the
-    /// main-screen half.
-    pub(crate) fn bg_run(&mut self, id: usize, below: bool) {
+    /// The sub-screen half of a dot, which clears every background's outputs
+    /// and in hi-res draws the even pixel.
+    pub(crate) fn bg_run_sub_half(&mut self) {
         if self.counter.vcounter == 0 {
             return;
         }
-        let hires = self.hires();
-        if below {
-            self.bg[id].output.above.priority = 0;
-            self.bg[id].output.below.priority = 0;
-            if !hires {
-                return;
+        for bg in &mut self.bg {
+            bg.output.above.priority = 0;
+            bg.output.below.priority = 0;
+        }
+        if self.hires() {
+            for id in 0..4 {
+                self.bg_run(id, true, true);
             }
         }
+    }
+
+    /// The main-screen half of a dot.
+    pub(crate) fn bg_run_main_half(&mut self) {
+        if self.counter.vcounter == 0 {
+            return;
+        }
+        if self.hires() {
+            for id in 0..4 {
+                self.bg_run(id, true, false);
+            }
+        } else {
+            for id in 0..4 {
+                self.bg_run(id, false, false);
+            }
+        }
+    }
+
+    /// One pixel of background `id`, for the sub-screen half (`below`) or
+    /// the main-screen half. Inlined so each caller's mode is settled once.
+    #[inline(always)]
+    fn bg_run(&mut self, id: usize, hires: bool, below: bool) {
         if self.bg[id].io.mode == BgMode::Mode7 {
             self.bg_run_mode7(id);
             return;
