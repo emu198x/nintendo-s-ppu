@@ -3,7 +3,8 @@
 //!
 //! # Clocking
 //!
-//! The host calls [`SPpu::tick`] once per dot, which is four master clocks.
+//! The host calls [`SPpu::tick`] once per dot, which is four master clocks,
+//! or [`SPpu::run`] for many dots between which it does nothing to the chip.
 //! Inside, a dot has two halves of two clocks, the unit the chip's own
 //! counters move in. Each half does the work the hardware does at that point in the line:
 //!
@@ -79,6 +80,7 @@ mod background;
 mod dac;
 mod io;
 mod object;
+mod run;
 mod window;
 
 #[cfg(test)]
@@ -407,12 +409,7 @@ impl SPpu {
     /// The work done in the dot at master clock `h` of a rendered line
     /// (V=0–240). Its second half, two clocks later, draws the pixel.
     fn dot(&mut self, h: u32) {
-        if h <= 1016 && h.is_multiple_of(8) {
-            self.obj_evaluate((h >> 3) as u8);
-        }
-        if h <= 1054 {
-            self.bg_fetch_slot((h >> 2) & 7);
-        }
+        self.fetch_dot(h);
         if h >= 56 {
             if h == 56 {
                 for id in 0..4 {
@@ -422,8 +419,19 @@ impl SPpu {
             self.bg_run_sub_half();
             self.bg_run_main_half();
             self.obj_run();
-            self.window_run();
+            self.window_run(&self.window.io.effects());
             self.dac_run();
+        }
+    }
+
+    /// The part of a dot that is not drawing: a sprite checked against the
+    /// next line, and a background fetch.
+    fn fetch_dot(&mut self, h: u32) {
+        if h <= 1016 && h.is_multiple_of(8) {
+            self.obj_evaluate((h >> 3) as u8);
+        }
+        if h <= 1054 {
+            self.bg_fetch_slot((h >> 2) & 7);
         }
     }
 

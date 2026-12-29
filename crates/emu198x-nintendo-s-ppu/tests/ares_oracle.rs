@@ -56,7 +56,16 @@ fn row_hash(ppu: &SPpu, row: usize) -> u64 {
         .fold(BASIS, |h, &v| fnv(h, v))
 }
 
-fn run(script: &str) -> String {
+/// How the host steps the chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// A dot at a time.
+    Dots,
+    /// As far as the next access or the end of the line.
+    Runs,
+}
+
+fn run(script: &str, step: Step) -> String {
     let mut region = Region::Ntsc;
     let mut frames_wanted = 0;
     let mut pokes = Vec::new();
@@ -132,7 +141,17 @@ fn run(script: &str) -> String {
     };
     apply(&mut ppu, frames, &mut out, &mut next);
     while frames < frames_wanted {
-        ppu.tick();
+        let h = ppu.hcounter();
+        if step == Step::Dots || h == 0 {
+            // The first dot of a line may end the frame, so is always alone.
+            ppu.tick();
+        } else {
+            let end = match events.get(next) {
+                Some(((f, v, at), _)) if *f == frames && *v == ppu.vcounter() && *at > h => *at,
+                _ => ppu.hperiod(),
+            };
+            ppu.run((end - h) / 4);
+        }
         if ppu.take_frame_ready() {
             let hash = (0..FRAME_HEIGHT).fold(BASIS, |h, row| {
                 ppu.framebuffer_raw()[row * FRAME_WIDTH..(row + 1) * FRAME_WIDTH]
@@ -162,6 +181,15 @@ fn run(script: &str) -> String {
 
 #[test]
 fn every_case_matches_ares() {
+    check_every_case(Step::Dots);
+}
+
+#[test]
+fn every_case_matches_ares_in_runs() {
+    check_every_case(Step::Runs);
+}
+
+fn check_every_case(step: Step) {
     let oracle = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/oracle");
     let mut names: Vec<_> = fs::read_dir(oracle.join("cases"))
         .expect("cases")
@@ -179,7 +207,7 @@ fn every_case_matches_ares() {
         let script = fs::read_to_string(path).expect("case");
         let golden =
             fs::read_to_string(oracle.join("golden").join(format!("{name}.txt"))).expect("golden");
-        let ours = run(&script);
+        let ours = run(&script, step);
         // ORACLE_DUMP=dir writes the model's output beside ares's, for
         // diffing a failure.
         if let Some(dir) = std::env::var_os("ORACLE_DUMP") {
