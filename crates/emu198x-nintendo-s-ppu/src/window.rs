@@ -95,7 +95,9 @@ impl SPpu {
         w.two_stopped = false;
     }
 
-    pub(crate) fn window_run(&mut self) {
+    /// Hide what the windows cover at the next dot. `effects` is what the
+    /// current settings do, from [`WindowIo::effects`].
+    pub(crate) fn window_run(&mut self, effects: &Effects) {
         let w = &mut self.window;
         let x = w.x;
         if x == u32::from(w.io.one_left) {
@@ -114,45 +116,75 @@ impl SPpu {
         }
         w.x += 1;
 
-        let io = w.io;
-        for (layer, l) in io.layer.iter().enumerate() {
-            if test(
-                l.one_enable,
-                one ^ l.one_invert,
-                l.two_enable,
-                two ^ l.two_invert,
-                l.mask,
-            ) {
+        let effect = effects[usize::from(one) | usize::from(two) << 1];
+        w.above_color_enable = effect.above_color_enable;
+        w.below_color_enable = effect.below_color_enable;
+        if effect.hidden_above | effect.hidden_below != 0 {
+            for layer in 0..5 {
                 let (above, below) = if layer < 4 {
                     let out = &mut self.bg[layer].output;
                     (&mut out.above.priority, &mut out.below.priority)
                 } else {
                     (&mut self.obj.above.priority, &mut self.obj.below.priority)
                 };
-                if l.above_enable {
+                if effect.hidden_above >> layer & 1 != 0 {
                     *above = 0;
                 }
-                if l.below_enable {
+                if effect.hidden_below >> layer & 1 != 0 {
                     *below = 0;
                 }
             }
         }
+    }
+}
 
-        let c = io.col;
-        let value = test(
-            c.one_enable,
-            one ^ c.one_invert,
-            c.two_enable,
-            two ^ c.two_invert,
-            c.mask,
-        );
-        let choose = |mask: u8| match mask {
-            0 => true,
-            1 => value,
-            2 => !value,
-            _ => false,
-        };
-        self.window.above_color_enable = choose(c.above_mask);
-        self.window.below_color_enable = choose(c.below_mask);
+/// What the windows do at a dot: the layers they hide on each screen, a bit
+/// each, and whether they allow colour math there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Effect {
+    hidden_above: u8,
+    hidden_below: u8,
+    above_color_enable: bool,
+    below_color_enable: bool,
+}
+
+/// The effect inside neither window, window 1, window 2 and both.
+pub(crate) type Effects = [Effect; 4];
+
+impl WindowIo {
+    /// What these settings do for each way a dot can lie in the windows.
+    pub(crate) fn effects(&self) -> Effects {
+        std::array::from_fn(|inside| {
+            let (one, two) = (inside & 1 != 0, inside & 2 != 0);
+            let mut effect = Effect::default();
+            for (layer, l) in self.layer.iter().enumerate() {
+                let hidden = test(
+                    l.one_enable,
+                    one ^ l.one_invert,
+                    l.two_enable,
+                    two ^ l.two_invert,
+                    l.mask,
+                );
+                effect.hidden_above |= u8::from(hidden && l.above_enable) << layer;
+                effect.hidden_below |= u8::from(hidden && l.below_enable) << layer;
+            }
+            let c = self.col;
+            let value = test(
+                c.one_enable,
+                one ^ c.one_invert,
+                c.two_enable,
+                two ^ c.two_invert,
+                c.mask,
+            );
+            let choose = |mask: u8| match mask {
+                0 => true,
+                1 => value,
+                2 => !value,
+                _ => false,
+            };
+            effect.above_color_enable = choose(c.above_mask);
+            effect.below_color_enable = choose(c.below_mask);
+            effect
+        })
     }
 }

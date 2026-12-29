@@ -28,7 +28,9 @@ them.
   chip's own output word. Both NTSC and PAL, interlace and hi-res are
   covered.
 
-The host calls `tick()` once per dot, which is four master clocks. Each tick
+The host calls `tick()` once per dot, which is four master clocks, or
+`run(dots)` for many dots at once when it has nothing to do to the chip between
+them. `run` draws faster and leaves the chip in the same state. Each tick
 does the work the hardware does at that point in the line, so a register
 written between ticks splits the line where it was written. The chip owns no
 bus and makes no callbacks. The machine forwards the register reads and

@@ -267,7 +267,7 @@ fn a_mode_7_pixel_reaches_only_the_screens_its_layer_is_on() {
     // BG1 on the sub-screen only.
     ppu.write(0x2c, 0x00);
     ppu.write(0x2d, 0x01);
-    run_to(&mut ppu, 1, 0);
+    run_to(&mut ppu, 1, 56);
     ppu.bg_run_main_half();
     assert_eq!(ppu.bg[0].output.below.palette, 1);
     assert_eq!(ppu.bg[0].output.above.palette, 0, "not on the main screen");
@@ -287,4 +287,126 @@ fn a_snapshot_resumes_identically() {
     }
     assert_eq!(ppu.framebuffer_raw(), copy.framebuffer_raw());
     assert_eq!(ppu.vcounter(), copy.vcounter());
+}
+
+/// xorshift64*, top 32 bits.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u32 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32) as u32
+    }
+
+    fn below(&mut self, limit: u32) -> u32 {
+        self.next() % limit
+    }
+}
+
+/// Everything a saved state holds but the large memories.
+fn registers(ppu: &SPpu) -> String {
+    let mut ppu = ppu.clone();
+    ppu.vram.clear();
+    ppu.raw.clear();
+    ppu.argb.clear();
+    serde_json::to_string(&ppu).expect("serialise")
+}
+
+/// The ares cases check `tick` and `run` against hardware behaviour. This
+/// checks them against each other where no case goes: registers changed at
+/// random points of a line, in runs that start and stop anywhere.
+#[test]
+fn a_run_leaves_the_chip_as_the_same_ticks_would() {
+    for seed in 1..=32u32 {
+        let mut rng = Rng(u64::from(seed));
+        let region = if seed % 2 == 0 {
+            Region::Pal
+        } else {
+            Region::Ntsc
+        };
+        let mut ticked = SPpu::new(region);
+        for address in 0..0x8000 {
+            // Leave some tiles clear, as games do.
+            let word = rng.next();
+            ticked.poke_vram(address, if word >> 30 == 0 { 0 } else { word as u16 });
+        }
+        for index in 0..=255 {
+            ticked.poke_cgram(index, rng.next() as u16);
+        }
+        for address in 0..544 {
+            ticked.poke_oam(address, rng.next() as u8);
+        }
+        for register in 0x01..=0x33 {
+            ticked.write(register, rng.next() as u8);
+        }
+        ticked.write(0x00, 0x0f);
+        // Half the time no mosaic, whose blocks are drawn dot by dot.
+        if seed % 4 < 2 {
+            ticked.write(0x06, 0x00);
+        }
+        let mut ran = ticked.clone();
+
+        let mut left = 341 * 330;
+        let mut runs = 0;
+        while left > 0 {
+            let longest = [6, 60, 700][rng.below(3) as usize];
+            let dots = (1 + rng.below(longest)).min(left);
+            left -= dots;
+            for _ in 0..dots {
+                ticked.tick();
+            }
+            ran.run(dots);
+            runs += 1;
+            if runs % 8 == 0 {
+                let at = (ticked.vcounter(), ticked.hcounter());
+                assert_eq!(registers(&ran), registers(&ticked), "seed {seed} at {at:?}");
+            }
+            let value = rng.next() as u8;
+            let register = match rng.below(12) {
+                // Mostly a lit screen, at any brightness.
+                0 => {
+                    let blank = if rng.below(6) == 0 { 0x80 } else { 0 };
+                    ticked.write(0x00, value & 0x0f | blank);
+                    ran.write(0x00, value & 0x0f | blank);
+                    continue;
+                }
+                1 => {
+                    let register = 0x34 + rng.below(12) as u8;
+                    assert_eq!(ran.read(register, value), ticked.read(register, value));
+                    continue;
+                }
+                2 => 0x05,
+                3 => 0x2c + rng.below(2) as u8,
+                4..=6 => 0x01 + rng.below(0x33) as u8,
+                _ => continue,
+            };
+            ticked.write(register, value);
+            ran.write(register, value);
+        }
+        assert_eq!(registers(&ran), registers(&ticked), "seed {seed}");
+        assert!(ran.raw == ticked.raw, "seed {seed}: the same picture");
+        let colours = ran.raw.iter().map(|&value| argb(value));
+        assert!(colours.eq(ran.argb.iter().copied()), "seed {seed}: colours");
+        assert!(ran.argb == ticked.argb, "seed {seed}: the same colours");
+        assert!(ran.vram == ticked.vram, "seed {seed}: the same VRAM");
+    }
+}
+
+#[test]
+fn turning_the_mosaic_off_before_the_first_pixel_starts_blocks_of_one_dot() {
+    let mut ticked = SPpu::new(Region::Ntsc);
+    ticked.write(0x00, 0x0f);
+    ticked.write(0x06, 0x30);
+    run_to(&mut ticked, 50, 20);
+    // The line's counter was already loaded with the old size.
+    ticked.write(0x06, 0x00);
+    // Stop soon after the first pixel: the counter rights itself in time.
+    let mut ran = ticked.clone();
+    for _ in 0..20 {
+        ticked.tick();
+    }
+    ran.run(20);
+    assert_eq!(registers(&ran), registers(&ticked));
 }

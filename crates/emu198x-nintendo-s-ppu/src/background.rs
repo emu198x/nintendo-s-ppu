@@ -22,6 +22,18 @@ pub(crate) enum BgMode {
     Inactive = 4,
 }
 
+impl BgMode {
+    /// The bits of a colour index that a background of this depth has. An
+    /// unused background is drawn as an 8-bit one.
+    pub(crate) fn color_mask(self) -> u8 {
+        match self {
+            Self::Bpp2 => 0x03,
+            Self::Bpp4 => 0x0f,
+            Self::Bpp8 | Self::Mode7 | Self::Inactive => 0xff,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct BgIo {
     pub screen_size: u8,
@@ -78,7 +90,7 @@ pub(crate) struct Tile {
 }
 
 /// Tiles a background holds: 33 a line, 66 in hi-res.
-const TILES: usize = 66;
+pub(crate) const TILES: usize = 66;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Background {
@@ -347,7 +359,7 @@ impl SPpu {
     /// One pixel of background `id`, for the sub-screen half (`below`) or
     /// the main-screen half. Inlined so each caller's mode is settled once.
     #[inline(always)]
-    fn bg_run(&mut self, id: usize, hires: bool, below: bool) {
+    pub(crate) fn bg_run(&mut self, id: usize, hires: bool, below: bool) {
         if self.bg[id].io.mode == BgMode::Mode7 {
             self.bg_run_mode7(id);
             return;
