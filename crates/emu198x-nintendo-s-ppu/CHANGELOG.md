@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/emu198x/nintendo-s-ppu/compare/emu198x-nintendo-s-ppu-v0.1.3...emu198x-nintendo-s-ppu-v0.1.4) - 2026-12-29
+
+### Performance
+
+- draw the SNES picture in runs of dots for hosts that batch it
+- draw each SNES picture with about a quarter less processor time
+
 ## [0.1.3] - 2026-11-30
 
 ### Changed
