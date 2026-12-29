@@ -126,10 +126,10 @@ fn stat78_reports_the_region() {
 
 #[test]
 fn argb_scales_with_brightness() {
-    assert_eq!(level(15, 31), 255);
-    assert_eq!(level(7, 31), 128);
-    assert_eq!(level(0, 31), 4, "brightness 0 is dim, not black");
-    assert_eq!(level(15, 0), 0);
+    assert_eq!(LEVELS[15][31], 255);
+    assert_eq!(LEVELS[7][31], 128);
+    assert_eq!(LEVELS[0][31], 4, "brightness 0 is dim, not black");
+    assert_eq!(LEVELS[15][0], 0);
 
     let mut ppu = SPpu::new(Region::Ntsc);
     ppu.poke_cgram(0, 0x7c1f);
@@ -139,6 +139,21 @@ fn argb_scales_with_brightness() {
     let row = (19 + 8) * FRAME_WIDTH;
     assert_eq!(ppu.framebuffer()[row + 10], 0xFFFF_00FF, "magenta backdrop");
     assert_eq!(ppu.framebuffer_raw()[row + 10], 15 << 15 | 0x7c1f);
+}
+
+#[test]
+fn the_level_table_rounds_as_the_formula_does() {
+    for (brightness, levels) in LEVELS.iter().enumerate() {
+        let scale = if brightness == 0 {
+            0.25 / 16.0
+        } else {
+            (1.0 + brightness as f64) / 16.0
+        };
+        for (component, &level) in levels.iter().enumerate() {
+            let expected = (scale * component as f64 * 255.0 / 31.0).round();
+            assert_eq!(f64::from(level), expected, "{brightness}, {component}");
+        }
+    }
 }
 
 #[test]
@@ -253,7 +268,7 @@ fn a_mode_7_pixel_reaches_only_the_screens_its_layer_is_on() {
     ppu.write(0x2c, 0x00);
     ppu.write(0x2d, 0x01);
     run_to(&mut ppu, 1, 0);
-    ppu.bg_run(0, false);
+    ppu.bg_run_main_half();
     assert_eq!(ppu.bg[0].output.below.palette, 1);
     assert_eq!(ppu.bg[0].output.above.palette, 0, "not on the main screen");
 }

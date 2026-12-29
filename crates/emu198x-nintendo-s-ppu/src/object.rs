@@ -14,8 +14,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::SPpu;
 use crate::background::Pixel;
+use crate::{DOT_CLOCKS, SPpu};
 
 /// One OAM entry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,7 +127,24 @@ pub(crate) struct Object {
     pub tiles: [Vec<ObjTile>; 2],
     pub above: Pixel,
     pub below: Pixel,
+    /// This line's sprite pixels, worked out from `tiles` when the first is
+    /// drawn and empty until then. The tiles shown were all fetched on the
+    /// line before, so nothing changes them while the line is drawn.
+    #[serde(skip)]
+    pub line: Vec<LinePixel>,
 }
+
+/// What the sprites put at one dot of a line. The layer's priorities and
+/// enables are applied as the dot is drawn, since those can change mid-line.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LinePixel {
+    pub opaque: bool,
+    pub priority: u8,
+    pub palette: u8,
+}
+
+/// Dots drawn on a line.
+const LINE_DOTS: usize = 256;
 
 impl Object {
     pub fn new() -> Self {
@@ -143,6 +160,7 @@ impl Object {
             tiles: [vec![ObjTile::default(); 34], vec![ObjTile::default(); 34]],
             above: Pixel::default(),
             below: Pixel::default(),
+            line: Vec::new(),
         }
     }
 }
@@ -214,6 +232,7 @@ impl SPpu {
         self.obj.item_count = 0;
         self.obj.tile_count = 0;
         self.obj.active ^= 1;
+        self.obj.line.clear();
         let active = self.obj.active;
         for item in &mut self.obj.items[active] {
             item.valid = false;
@@ -260,37 +279,57 @@ impl SPpu {
     }
 
     pub(crate) fn obj_run(&mut self) {
-        self.obj.above.priority = 0;
-        self.obj.below.priority = 0;
-        let x = self.obj.x;
-        self.obj.x += 1;
-        let shown = self.obj.active ^ 1;
-        for n in 0..34 {
-            let tile = self.obj.tiles[shown][n];
+        if self.obj.line.is_empty() {
+            self.obj_draw_line();
+        }
+        let obj = &mut self.obj;
+        obj.above.priority = 0;
+        obj.below.priority = 0;
+        let dot = obj.line.get(obj.x as usize).copied().unwrap_or_default();
+        obj.x += 1;
+        if dot.opaque {
+            let pixel = Pixel {
+                priority: obj.io.priority[usize::from(dot.priority)],
+                palette: dot.palette,
+                palette_group: 0,
+            };
+            if obj.io.above_enable {
+                obj.above = pixel;
+            }
+            if obj.io.below_enable {
+                obj.below = pixel;
+            }
+        }
+    }
+
+    /// Work out the line's sprite pixels. Where opaque pixels overlap, the
+    /// tile fetched last is in front.
+    fn obj_draw_line(&mut self) {
+        let obj = &mut self.obj;
+        obj.line.resize(LINE_DOTS, LinePixel::default());
+        for tile in &obj.tiles[obj.active ^ 1] {
             if !tile.valid {
                 break;
             }
             let tile_x = (i32::from(tile.x) << 23) >> 23;
-            let px = x as i32 - tile_x;
-            if px & !7 != 0 {
-                continue;
-            }
-            let shift = if tile.hflip { px } else { 7 - px } as u32;
-            let color = (tile.data >> shift & 1)
-                + (tile.data >> (shift + 7) & 2)
-                + (tile.data >> (shift + 14) & 4)
-                + (tile.data >> (shift + 21) & 8);
-            if color != 0 {
-                let pixel = Pixel {
-                    priority: self.obj.io.priority[usize::from(tile.priority)],
-                    palette: tile.palette.wrapping_add(color as u8),
-                    palette_group: 0,
+            for px in 0..8 {
+                let Some(dot) = usize::try_from(tile_x + px)
+                    .ok()
+                    .and_then(|x| obj.line.get_mut(x))
+                else {
+                    continue;
                 };
-                if self.obj.io.above_enable {
-                    self.obj.above = pixel;
-                }
-                if self.obj.io.below_enable {
-                    self.obj.below = pixel;
+                let shift = if tile.hflip { px } else { 7 - px } as u32;
+                let color = (tile.data >> shift & 1)
+                    + (tile.data >> (shift + 7) & 2)
+                    + (tile.data >> (shift + 14) & 4)
+                    + (tile.data >> (shift + 21) & 8);
+                if color != 0 {
+                    *dot = LinePixel {
+                        opaque: true,
+                        priority: tile.priority,
+                        palette: tile.palette.wrapping_add(color as u8),
+                    };
                 }
             }
         }
@@ -322,14 +361,12 @@ impl SPpu {
         }
     }
 
-    /// One two-clock step of the tile fetch.
-    pub(crate) fn obj_fetch_step(&mut self) {
+    /// One dot of the tile fetch. Its waits are whole dots.
+    pub(crate) fn obj_fetch_dot(&mut self) {
         if self.fetch.active && self.fetch.wait == 0 {
             self.obj_fetch_resume();
         }
-        if self.fetch.wait > 0 {
-            self.fetch.wait -= 2;
-        }
+        self.fetch.wait = self.fetch.wait.saturating_sub(DOT_CLOCKS);
     }
 
     /// Run the fetch until it next waits on the clock, or finishes.

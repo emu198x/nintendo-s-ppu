@@ -87,8 +87,11 @@ impl SPpu {
         };
         let brightness = u32::from(self.io.display_brightness) << 15;
         let first = if hires { below } else { above };
-        self.put_pixel(index, brightness | u32::from(first));
-        self.put_pixel(index + 1, brightness | u32::from(above));
+        self.put_pixels(
+            index,
+            brightness | u32::from(first),
+            brightness | u32::from(above),
+        );
         self.dac.cursor = Some(index + 2);
     }
 
